@@ -40,7 +40,7 @@ export function getSalesforceRedirectUri(): string {
 export function getSalesforceLoginUrl(): string {
   const raw =
     process.env.SALESFORCE_LOGIN_URL ??
-    "https://uplight--partial2.sandbox.my.salesforce.com";
+    "https://uplight.my.salesforce.com";
   return raw.replace(/\/services\/oauth2\/authorize\/?$/, "").replace(/\/$/, "");
 }
 

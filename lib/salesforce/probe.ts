@@ -65,7 +65,7 @@ function classifyHttpFailure(
     return {
       status: "missing",
       detail:
-        "Report ID not found in this sandbox. It may only exist in production, or the ID is wrong for partial2.",
+        "Report ID was not found in this Salesforce org. Confirm the ID and that your user can open the report.",
     };
   }
 

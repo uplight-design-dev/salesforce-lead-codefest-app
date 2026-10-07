@@ -47,6 +47,7 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
           salesforceConnected={salesforceConnected}
           googleAnalyticsConfigured={isGoogleAnalyticsConfigured()}
           salesforceReportsConfigured={Boolean(getReportConfig())}
+          salesforceReportId={getReportConfig()?.engagedContactsReportId}
           salesforceRedirectUri={getSalesforceRedirectUri()}
           salesforceLoginUrl={getSalesforceLoginUrl()}
           salesforceProbe={salesforceProbe}

@@ -12,6 +12,7 @@ type SettingsIntegrationsProps = {
   salesforceConnected: boolean;
   googleAnalyticsConfigured: boolean;
   salesforceReportsConfigured: boolean;
+  salesforceReportId?: string;
   salesforceRedirectUri: string;
   salesforceLoginUrl: string;
   salesforceProbe?: SalesforceProbeResult | null;
@@ -34,7 +35,7 @@ const STATUS_STYLES: Record<ProbeCheckStatus, string> = {
 const STATUS_LABELS: Record<ProbeCheckStatus, string> = {
   ok: "Pulled",
   empty: "Empty",
-  missing: "Not in sandbox",
+  missing: "Not found",
   forbidden: "No access",
   error: "Failed",
   not_configured: "Not configured",
@@ -61,6 +62,7 @@ export function SettingsIntegrations({
   salesforceConnected,
   googleAnalyticsConfigured,
   salesforceReportsConfigured,
+  salesforceReportId,
   salesforceRedirectUri,
   salesforceLoginUrl,
   salesforceProbe,
@@ -98,13 +100,13 @@ export function SettingsIntegrations({
                 <p className="mt-2">
                   OAuth works, but the app cannot load live dashboard rows yet —
                   overview/leads will keep using the backup CSV until the
-                  engaged-contacts report is available in this sandbox.
+                  report is available to this user in the connected org.
                 </p>
               )}
             </div>
           ) : (
             <p className="mt-1 opacity-90">
-              Checking what this connection can read from the sandbox…
+              Checking what this connection can read from Salesforce…
             </p>
           )}
           {warning && <p className="mt-2 text-amber-800">{warning}</p>}
@@ -152,7 +154,7 @@ export function SettingsIntegrations({
               </a>
               {salesforceReportsConfigured && (
                 <span className="text-xs text-uplight-green">
-                  [SDR] 2026-Engaged Contacts report configured
+                  Report {salesforceReportId} configured
                 </span>
               )}
             </div>
@@ -169,12 +171,13 @@ export function SettingsIntegrations({
                 </div>
                 {!salesforceProbe.dashboardReady && (
                   <p className="mt-3 text-xs text-amber-800">
-                    Tip: open the report in the partial2 sandbox UI. If it 404s
-                    there too, clone/share it into this org and update{" "}
+                    Tip: open the report in Salesforce as the same user. If it
+                    does not load there, share the report with that user and
+                    confirm{" "}
                     <code className="rounded bg-white px-1">
                       SALESFORCE_ENGAGED_CONTACTS_REPORT_ID
                     </code>{" "}
-                    to the sandbox report ID.
+                    matches the report ID in the URL.
                   </p>
                 )}
               </div>

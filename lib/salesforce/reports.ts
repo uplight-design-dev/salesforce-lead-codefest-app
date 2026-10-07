@@ -37,7 +37,7 @@ export type PipelineResult = {
 function salesforceSource(reportName: string, reportId: string): DataSource {
   return {
     kind: "salesforce",
-    label: "Salesforce sandbox",
+    label: "Salesforce",
     detail: `${reportName} (${reportId})`,
   };
 }
