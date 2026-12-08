@@ -5,7 +5,17 @@
  * (and optional pipeline/team reports) via the Analytics REST API.
  */
 
-import { getSalesforceClient, type SalesforceReportResponse } from "./client";
+import {
+  collectReportDetailRows,
+  getSalesforceClient,
+  type SalesforceClient,
+  type SalesforceReportResponse,
+} from "./client";
+import { cookies } from "next/headers";
+import {
+  buildLeadsFromEngagementRows,
+  type EngagementRow,
+} from "@/lib/data/csv-leads";
 import { applyStatusOverrides } from "@/lib/data/lead-status-overrides";
 import { getCsvLeads, getCsvSourceMeta } from "@/lib/data/csv-leads";
 import { getCsvPipelineMetrics } from "@/lib/data/csv-metrics";
@@ -13,7 +23,7 @@ import { mockLeads } from "@/lib/data/mock-leads";
 import { mockPipeline } from "@/lib/data/mock-pipeline";
 import { sortLeadsForDisplay } from "@/lib/leads/sort-leads";
 import type { DataSource } from "@/lib/types/data-source";
-import type { Lead, LeadStatus, Momentum, PipelineMetrics } from "@/lib/types/lead";
+import type { Lead, PipelineMetrics } from "@/lib/types/lead";
 
 export type { DataSource, DataSourceKind } from "@/lib/types/data-source";
 
@@ -117,114 +127,277 @@ function normalizeKey(value: string): string {
   return value.toLowerCase().replace(/[^a-z0-9]/g, "");
 }
 
-function cellValue(cell: { label?: string; value?: string | number | null }): string {
-  const raw = cell.value ?? cell.label ?? "";
-  return String(raw).trim();
+type ReportCell = { label?: string; value?: unknown };
+
+const SALESFORCE_ID = /^[a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?$/;
+/** Hyperlink formulas show up as `ENCODED_/<id>` when the display name was stripped. */
+const ENCODED_TOKEN = /^ENCODED_\/[a-zA-Z0-9]{15,18}$/i;
+
+function cellText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return "";
+}
+
+function isSalesforceId(value: string): boolean {
+  return SALESFORCE_ID.test(value);
+}
+
+function isEncodedToken(value: string): boolean {
+  return ENCODED_TOKEN.test(value.trim()) || value.includes("_HL_ENCODED_") || value.includes("ENCODED_/");
+}
+
+/**
+ * Salesforce hyperlink formulas come back as
+ * `_HL_ENCODED_/<id>_HL_<Name>_HL__blank_HL_` or the shortened label `ENCODED_/<id>`.
+ */
+function decodeHlEncoded(value: string): string {
+  if (!value.includes("_HL_")) return "";
+
+  const parts = value
+    .split("_HL_")
+    .map((part) => part.replace(/^\/+/, "").trim())
+    .filter((part) => {
+      if (!part) return false;
+      const lower = part.toLowerCase();
+      return lower !== "encoded" && lower !== "blank" && lower !== "_blank" && lower !== "self" && lower !== "_self";
+    });
+
+  const name = parts.find((part) => !isSalesforceId(part) && !isEncodedToken(part));
+  return name ?? "";
+}
+
+function anchorText(value: string): string {
+  const match = value.match(/<a\b[^>]*>([^<]+)<\/a>/i);
+  const text = match?.[1]?.trim() ?? "";
+  return text && !isEncodedToken(text) && !isSalesforceId(text) ? text : "";
+}
+
+function cellValue(cell: ReportCell | undefined): string {
+  if (!cell) return "";
+  const label = (cell.label ?? "").trim();
+  const value = cellText(cell.value);
+
+  const decoded =
+    decodeHlEncoded(value) ||
+    decodeHlEncoded(label) ||
+    anchorText(value) ||
+    anchorText(label);
+  if (decoded) return decoded;
+
+  if (isEncodedToken(label) || isEncodedToken(value)) return "";
+
+  if (isSalesforceId(value) && label && label !== "-" && !isSalesforceId(label)) {
+    return label;
+  }
+
+  if (/^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
+  if (label && label !== "-") return label;
+  return value;
+}
+
+function recordIdFromText(text: string): string {
+  const match = text.match(/(003[a-zA-Z0-9]{12}(?:[a-zA-Z0-9]{3})?|00Q[a-zA-Z0-9]{12}(?:[a-zA-Z0-9]{3})?)/);
+  return match?.[1] ?? "";
+}
+
+function contactIdFromCells(cells: ReportCell[]): string {
+  for (const cell of cells) {
+    const fromValue = recordIdFromText(cellText(cell.value));
+    if (fromValue) return fromValue;
+    const fromLabel = recordIdFromText(cell.label ?? "");
+    if (fromLabel) return fromLabel;
+  }
+  return "";
+}
+
+function isDisplayablePerson(value: string): boolean {
+  if (!value || value.startsWith("Contact ")) return false;
+  if (isEncodedToken(value) || isSalesforceId(value) || value.includes("@")) return false;
+  return true;
+}
+
+type ReportColumn = {
+  keys: string[];
+};
+
+function reportColumns(response: SalesforceReportResponse): ReportColumn[] {
+  const detailColumns = response.reportMetadata?.detailColumns ?? [];
+  const info = response.reportExtendedMetadata?.detailColumnInfo ?? {};
+
+  return detailColumns.map((column) => {
+    const apiName = typeof column === "string" ? column : column.name ?? "";
+    const label =
+      (typeof column === "object" ? column.label : undefined) ?? info[apiName]?.label ?? "";
+    return {
+      keys: [normalizeKey(apiName), normalizeKey(label)].filter(Boolean),
+    };
+  });
+}
+
+function columnMatches(column: ReportColumn, pattern: string, exact: boolean): boolean {
+  return column.keys.some((key) => (exact ? key === pattern : key.includes(pattern)));
+}
+
+function columnExcluded(column: ReportColumn, excluded: string[]): boolean {
+  return excluded.some((pattern) => column.keys.some((key) => key.includes(pattern)));
 }
 
 function findColumnIndex(
-  columns: Array<{ name?: string; label?: string }>,
-  patterns: string[]
+  columns: ReportColumn[],
+  patterns: string[],
+  excluded: string[] = []
 ): number {
-  const normalizedPatterns = patterns.map(normalizeKey);
+  for (const pattern of patterns) {
+    const exact = columns.findIndex(
+      (column) => !columnExcluded(column, excluded) && columnMatches(column, pattern, true)
+    );
+    if (exact >= 0) return exact;
+  }
 
-  for (let i = 0; i < columns.length; i++) {
-    const column = columns[i];
-    const keys = [column.name, column.label].filter(Boolean).map((k) => normalizeKey(k!));
-    if (keys.some((key) => normalizedPatterns.some((pattern) => key.includes(pattern)))) {
-      return i;
-    }
+  for (const pattern of patterns) {
+    const partial = columns.findIndex(
+      (column) => !columnExcluded(column, excluded) && columnMatches(column, pattern, false)
+    );
+    if (partial >= 0) return partial;
   }
 
   return -1;
 }
 
-function parseDate(value: string): Date | null {
-  if (!value) return null;
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+function personName(mapped: string): string {
+  return isDisplayablePerson(mapped) ? mapped : "";
 }
 
-function formatDate(value: string): string {
-  const parsed = parseDate(value);
-  if (!parsed) return value || "—";
-  return parsed.toISOString().slice(0, 10);
+/** Segment buckets from the lead tracker, e.g. `6_Prospect` or `2_Gold`. */
+function isSegmentCode(value: string): boolean {
+  return /^\d+_[a-z]/i.test(value.trim());
 }
 
-function momentumFromLastActivity(lastActivity: string): Momentum {
-  const parsed = parseDate(lastActivity);
-  if (!parsed) return "stalled";
+const COLOR_WORDS = new Set(["yellow", "green", "red", "blue", "orange", "gray", "grey"]);
+const MEMBER_STATUSES = [
+  "clicked email",
+  "opened email",
+  "no engagement",
+  "converted",
+  "sent",
+  "responded",
+  "registered",
+];
 
-  const daysSince = (Date.now() - parsed.getTime()) / (1000 * 60 * 60 * 24);
-  if (daysSince <= 7) return "accelerating";
-  if (daysSince <= 14) return "stalled";
-  return "at_risk";
+function memberStatusFromCells(cells: ReportCell[]): string {
+  for (const cell of cells) {
+    const label = (cell.label ?? "").trim();
+    if (MEMBER_STATUSES.includes(label.toLowerCase())) return label;
+  }
+  return "";
 }
 
-function mapSalesforceStatus(value: string): LeadStatus {
-  const normalized = value.toLowerCase();
-  if (normalized.includes("mql")) return "mql";
-  if (normalized.includes("sql")) return "sql";
-  if (normalized.includes("opportunity")) return "opportunity";
-  if (normalized.includes("nurtur")) return "nurturing";
-  if (normalized.includes("stall") || normalized.includes("risk")) return "stalled";
-  if (normalized.includes("won")) return "closed_won";
-  if (normalized.includes("lost")) return "closed_lost";
-  if (normalized.includes("contact")) return "contacted";
-  if (normalized.includes("assign")) return "assigned";
-  if (normalized.includes("engag")) return "engaged";
-  if (normalized.includes("new")) return "new";
-  return "engaged";
+function isUsableCompany(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed === "-" || trimmed.includes("<") || trimmed.includes(">")) return false;
+  if (COLOR_WORDS.has(trimmed.toLowerCase()) || isSegmentCode(trimmed)) return false;
+  if (isEncodedToken(trimmed) || isSalesforceId(trimmed)) return false;
+  if (MEMBER_STATUSES.includes(trimmed.toLowerCase())) return false;
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed) || /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(trimmed)) return false;
+  return true;
 }
 
-function parseEngagedContactsReport(response: SalesforceReportResponse): Lead[] {
-  const columns = response.reportMetadata?.detailColumns ?? [];
-  const rows =
-    response.factMap?.["T!T"]?.rows ??
-    Object.values(response.factMap ?? {}).flatMap((section) => section.rows ?? []);
+type GroupRole = "account" | "campaign" | "other";
+
+function groupColumnKeys(response: SalesforceReportResponse): string[] {
+  return (response.reportMetadata?.groupingsDown ?? []).map((column) => {
+    const apiName = typeof column === "string" ? column : column.name ?? "";
+    const label = typeof column === "object" ? column.label ?? "" : "";
+    return [normalizeKey(apiName), normalizeKey(label)].filter(Boolean).join(" ");
+  });
+}
+
+function groupId(group: { label?: string; value?: string | null }): string {
+  const label = group.label ?? "";
+  const href = label.match(/\/([a-zA-Z0-9]{15}(?:[a-zA-Z0-9]{3})?)/)?.[1] ?? "";
+  const value = cellText(group.value);
+  if (isSalesforceId(value)) return value;
+  return isSalesforceId(href) ? href : "";
+}
+
+function groupText(group: { label?: string; value?: string | null }): string {
+  const label = (group.label ?? "").trim();
+  const value = cellText(group.value);
+  return (
+    anchorText(label) ||
+    decodeHlEncoded(label) ||
+    anchorText(value) ||
+    decodeHlEncoded(value) ||
+    (isEncodedToken(label) || label.includes("<") ? "" : label === "-" ? "" : label)
+  );
+}
+
+function groupRole(columnKey: string, id: string): GroupRole {
+  if (id.startsWith("001")) return "account";
+  if (id.startsWith("701")) return "campaign";
+  if (columnKey.includes("account") && !columnKey.includes("campaign")) return "account";
+  if (columnKey.includes("campaign")) return "campaign";
+  return "other";
+}
+
+function parseReportTouches(response: SalesforceReportResponse): EngagementRow[] {
+  const columns = reportColumns(response);
+  const rows = collectReportDetailRows(response);
 
   if (!columns.length || !rows.length) {
     return [];
   }
 
-  const idIndex = findColumnIndex(columns, ["contactid", "id", "contact_id"]);
-  const nameIndex = findColumnIndex(columns, [
-    "fullname",
-    "contactname",
-    "name",
-    "firstname",
-  ]);
-  const firstNameIndex = findColumnIndex(columns, ["firstname", "first_name"]);
-  const lastNameIndex = findColumnIndex(columns, ["lastname", "last_name"]);
-  const emailIndex = findColumnIndex(columns, ["email", "contactemail"]);
-  const companyIndex = findColumnIndex(columns, [
-    "accountname",
-    "company",
-    "account",
-  ]);
-  const titleIndex = findColumnIndex(columns, ["title", "jobtitle"]);
-  const ownerIndex = findColumnIndex(columns, [
-    "contactowner",
-    "owner",
-    "ownername",
-    "assigned",
-  ]);
-  const statusIndex = findColumnIndex(columns, ["status", "leadstatus", "contactstatus"]);
-  const sourceIndex = findColumnIndex(columns, ["leadsource", "source", "accountsource"]);
+  const nameIndex = findColumnIndex(
+    columns,
+    ["fullname", "contactname", "membername", "name"],
+    ["account", "campaign", "email", "owner", "status", "date", "title", "company", "first", "last"]
+  );
+  const firstNameIndex = findColumnIndex(columns, ["firstname"], ["account", "campaign"]);
+  const lastNameIndex = findColumnIndex(columns, ["lastname"], ["account", "campaign"]);
+  const emailIndex = findColumnIndex(columns, ["email"]);
+  const companyIndex = findColumnIndex(
+    columns,
+    ["accountname", "account", "company"],
+    ["date", "status", "owner", "source", "email", "color", "tier", "rating", "score", "parent", "health", "campaign", "segment"]
+  );
+  const campaignIndex = findColumnIndex(
+    columns,
+    ["campaignname", "campaign"],
+    ["member", "status", "date", "owner", "email"]
+  );
+  const titleIndex = findColumnIndex(columns, ["title"], ["account", "campaign"]);
+  const ownerIndex = findColumnIndex(columns, ["owner"], ["campaign"]);
+  const segmentIndex = findColumnIndex(
+    columns,
+    ["segment"],
+    ["campaign", "status", "email"]
+  );
+  const healthIndex = findColumnIndex(
+    columns,
+    ["accounthealth", "health"],
+    ["date", "status", "owner"]
+  );
+  const leadStatusIndex = findColumnIndex(
+    columns,
+    ["leadstatus"],
+    ["member", "campaign", "date"]
+  );
+  const statusIndex = findColumnIndex(
+    columns,
+    ["memberstatus", "campaignmemberstatus"],
+    ["date", "modified", "account", "lead"]
+  );
   const lastActivityIndex = findColumnIndex(columns, [
-    "lastactivity",
+    "statuslastmodifieddate",
+    "lastmodifieddate",
     "lastactivitydate",
-    "lastengagement",
     "lastmodified",
   ]);
-  const scoreIndex = findColumnIndex(columns, [
-    "engagementscore",
-    "score",
-    "leadscore",
-    "pi_score",
-  ]);
+  const groupingKeys = groupColumnKeys(response);
 
-  return rows.map((row, rowIndex) => {
+  return rows.map((row) => {
     const cells = row.dataCells;
 
     const getCell = (index: number): string =>
@@ -232,30 +405,232 @@ function parseEngagedContactsReport(response: SalesforceReportResponse): Lead[] 
 
     const firstName = getCell(firstNameIndex);
     const lastName = getCell(lastNameIndex);
-    const combinedName = [firstName, lastName].filter(Boolean).join(" ").trim();
-    const name = getCell(nameIndex) || combinedName || `Contact ${rowIndex + 1}`;
-
-    const salesforceId = getCell(idIndex);
+    const combinedName = [firstName, lastName].filter(isDisplayablePerson).join(" ").trim();
+    const name = personName(getCell(nameIndex)) || combinedName;
+    const salesforceId = contactIdFromCells(cells);
     const lastActivityRaw = getCell(lastActivityIndex);
-    const lastActivity = formatDate(lastActivityRaw);
-    const scoreRaw = getCell(scoreIndex);
-    const engagementScore = scoreRaw ? Number.parseInt(scoreRaw, 10) || 60 : 60;
+    const memberStatus = getCell(statusIndex) || memberStatusFromCells(cells);
+    const title = getCell(titleIndex);
+    const segment = getCell(segmentIndex) || segmentFromCells(cells);
+    const accountHealth = getCell(healthIndex);
 
-    const statusValue = getCell(statusIndex);
+    let accountFromGroup = "";
+    let campaignFromGroup = "";
+    (row.groups ?? []).forEach((group, level) => {
+      const text = groupText(group);
+      const role = groupRole(groupingKeys[level] ?? "", groupId(group));
+      if (!text) return;
+      if (role === "account") accountFromGroup = text;
+      else if (role === "campaign") campaignFromGroup = text;
+    });
+
+    const columnCompany = getCell(companyIndex);
+    const columnCampaign = getCell(campaignIndex);
+    const campaign = columnCampaign || campaignFromGroup;
+    const company =
+      isUsableCompany(columnCompany) && columnCompany !== campaign
+        ? columnCompany
+        : isUsableCompany(accountFromGroup)
+          ? accountFromGroup
+          : isUsableCompany(columnCompany)
+            ? columnCompany
+            : "";
 
     return {
-      id: salesforceId || `sf-contact-${rowIndex + 1}`,
-      name,
-      email: getCell(emailIndex),
-      company: getCell(companyIndex),
-      title: getCell(titleIndex),
-      status: statusValue ? mapSalesforceStatus(statusValue) : "engaged",
-      owner: getCell(ownerIndex) || "Unassigned",
-      engagementScore,
-      momentum: momentumFromLastActivity(lastActivityRaw),
-      lastActivity,
-      source: getCell(sourceIndex) || ENGAGED_CONTACTS_REPORT_NAME,
-      activities: [],
+      Owner: getCell(ownerIndex),
+      "Full Name": name,
+      Title: title,
+      Company: company,
+      Email: getCell(emailIndex),
+      "Campaign Name": campaign,
+      "Member Status": memberStatus,
+      "Lead Status": getCell(leadStatusIndex),
+      "Last Activity Date": lastActivityRaw,
+      Segment: isSegmentCode(segment) ? segment : "",
+      "Account Health": accountHealth,
+      salesforceId,
+    };
+  });
+}
+
+function segmentFromCells(cells: ReportCell[]): string {
+  for (const cell of cells) {
+    const text = cellValue(cell);
+    if (isSegmentCode(text)) return text;
+  }
+  return "";
+}
+
+const REPORT_BACKOFF_COOKIE = "sf_report_backoff";
+let reportBackoff: { reportId: string; until: number } | null = null;
+
+async function reportBackoffActive(reportId: string): Promise<boolean> {
+  if (reportBackoff?.reportId === reportId && Date.now() < reportBackoff.until) return true;
+  try {
+    const jar = await cookies();
+    return jar.get(REPORT_BACKOFF_COOKIE)?.value === reportId;
+  } catch {
+    return false;
+  }
+}
+
+async function rememberReportBackoff(reportId: string): Promise<void> {
+  reportBackoff = { reportId, until: Date.now() + 10 * 60 * 1000 };
+  try {
+    const jar = await cookies();
+    jar.set(REPORT_BACKOFF_COOKIE, reportId, {
+      httpOnly: true,
+      sameSite: "lax",
+      path: "/",
+      maxAge: 60 * 10,
+    });
+  } catch (error) {
+    console.warn("[salesforce/reports] Report backoff kept in memory only:", error);
+  }
+}
+
+function idKey(id: string): string {
+  return id.slice(0, 15);
+}
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const batches: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    batches.push(items.slice(index, index + size));
+  }
+  return batches;
+}
+
+function quoteIds(ids: string[]): string {
+  return ids
+    .filter((id) => isSalesforceId(id))
+    .map((id) => `'${id}'`)
+    .join(",");
+}
+
+type ResolvedRecord = {
+  name: string;
+  title: string;
+  email: string;
+  company: string;
+};
+
+/** One shared company across many email domains is a campaign or grouping column, not the account. */
+function companyIsSharedLabel(rows: Array<{ company: string; email: string }>): boolean {
+  const companies = new Set(rows.map((row) => row.company.trim()).filter(Boolean));
+  const domains = new Set(
+    rows
+      .map((row) => row.email.split("@")[1]?.trim().toLowerCase() ?? "")
+      .filter(Boolean)
+  );
+  return companies.size === 1 && domains.size > 1;
+}
+
+async function queryRecords(
+  client: SalesforceClient,
+  soql: string
+): Promise<Array<Record<string, unknown>>> {
+  const result = await client.query<Record<string, unknown>>(soql);
+  return result.records ?? [];
+}
+
+/**
+ * Name columns on this report are hyperlink formulas. The Analytics API returns
+ * `ENCODED_/<contact id>` instead of the name shown in Salesforce. Look the
+ * contact or lead up so the table can show the real name and account.
+ */
+async function hydrateTouches(
+  client: SalesforceClient,
+  touches: EngagementRow[]
+): Promise<EngagementRow[]> {
+  const replaceSharedCompany = companyIsSharedLabel(
+    touches.map((touch) => ({ company: touch.Company, email: touch.Email }))
+  );
+  const needsLookup = (touch: EngagementRow) =>
+    !isDisplayablePerson(touch["Full Name"]) || !touch.Company || replaceSharedCompany;
+  const contactIds = [
+    ...new Set(
+      touches
+        .filter(needsLookup)
+        .map((touch) => touch.salesforceId ?? "")
+        .filter((id) => id.startsWith("003") && isSalesforceId(id))
+    ),
+  ];
+  const leadIds = [
+    ...new Set(
+      touches
+        .filter(needsLookup)
+        .map((touch) => touch.salesforceId ?? "")
+        .filter((id) => id.startsWith("00Q") && isSalesforceId(id))
+    ),
+  ];
+  if (contactIds.length === 0 && leadIds.length === 0) return touches;
+
+  const resolved = new Map<string, ResolvedRecord>();
+
+  try {
+    for (const batch of chunk(contactIds, 100)) {
+      const inClause = quoteIds(batch);
+      let records: Array<Record<string, unknown>> = [];
+      try {
+        records = await queryRecords(
+          client,
+          `SELECT Id, Name, Title, Email, Account.Name FROM Contact WHERE Id IN (${inClause})`
+        );
+      } catch (error) {
+        console.warn("[salesforce/reports] Contact account lookup failed, retrying names only:", error);
+        records = await queryRecords(
+          client,
+          `SELECT Id, Name, Title, Email FROM Contact WHERE Id IN (${inClause})`
+        );
+      }
+
+      for (const record of records) {
+        const id = typeof record.Id === "string" ? record.Id : "";
+        if (!id) continue;
+        const account = record.Account as { Name?: string } | null | undefined;
+        resolved.set(idKey(id), {
+          name: typeof record.Name === "string" ? record.Name : "",
+          title: typeof record.Title === "string" ? record.Title : "",
+          email: typeof record.Email === "string" ? record.Email : "",
+          company: typeof account?.Name === "string" ? account.Name : "",
+        });
+      }
+    }
+
+    for (const batch of chunk(leadIds, 100)) {
+      const records = await queryRecords(
+        client,
+        `SELECT Id, Name, Title, Email, Company FROM Lead WHERE Id IN (${quoteIds(batch)})`
+      );
+      for (const record of records) {
+        const id = typeof record.Id === "string" ? record.Id : "";
+        if (!id) continue;
+        resolved.set(idKey(id), {
+          name: typeof record.Name === "string" ? record.Name : "",
+          title: typeof record.Title === "string" ? record.Title : "",
+          email: typeof record.Email === "string" ? record.Email : "",
+          company: typeof record.Company === "string" ? record.Company : "",
+        });
+      }
+    }
+  } catch (error) {
+    console.warn("[salesforce/reports] Could not resolve encoded report names:", error);
+    return touches;
+  }
+
+  return touches.map((touch) => {
+    const record = resolved.get(idKey(touch.salesforceId ?? ""));
+    if (!record) return touch;
+
+    const nameMissing = !isDisplayablePerson(touch["Full Name"]);
+    const companyMissing = !touch.Company || isEncodedToken(touch.Company) || replaceSharedCompany;
+    return {
+      ...touch,
+      "Full Name": nameMissing && record.name ? record.name : touch["Full Name"],
+      Title: touch.Title || record.title,
+      Email: touch.Email || record.email,
+      Company: companyMissing && record.company ? record.company : touch.Company,
     };
   });
 }
@@ -272,12 +647,39 @@ async function fetchEngagedContactsReport(): Promise<{
     return null;
   }
 
-  const response = await client.fetchReport(reportId);
+  if (await reportBackoffActive(reportId)) {
+    throw new Error(
+      "Report run skipped. The last attempt timed out because the saved report is too large. Filter it down and reconnect, or wait a few minutes."
+    );
+  }
+
+  try {
+    const response = await client.fetchReport(reportId);
+    return await finishEngagedContactsReport(response, reportId, client);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/timed out|too large/i.test(message)) {
+      await rememberReportBackoff(reportId);
+    }
+    throw error;
+  }
+}
+
+async function finishEngagedContactsReport(
+  response: SalesforceReportResponse,
+  reportId: string,
+  client: SalesforceClient
+): Promise<{
+  leads: Lead[];
+  reportName: string;
+  reportId: string;
+}> {
   const reportName =
     response.attributes?.reportName ?? ENGAGED_CONTACTS_REPORT_NAME;
+  const touches = await hydrateTouches(client, parseReportTouches(response));
 
   return {
-    leads: parseEngagedContactsReport(response),
+    leads: buildLeadsFromEngagementRows(touches),
     reportName,
     reportId,
   };

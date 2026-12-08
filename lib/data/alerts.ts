@@ -116,11 +116,67 @@ export function buildHighIntentAlerts(leads: Lead[], limit = 5): HighIntentAlert
 
 export function getHighIntentAlerts(leads: Lead[]): HighIntentAlert[] {
   if (leads.length === 0) return mockAlerts;
-  const alerts = buildHighIntentAlerts(leads);
-  return alerts.length > 0 ? alerts : mockAlerts;
+  return buildHighIntentAlerts(leads);
 }
 
-export function getNewCampaignAlerts(limit = 4): CampaignAlert[] {
+export function getNewCampaignAlerts(leads?: Lead[], limit = 4): CampaignAlert[] {
+  if (leads && leads.length > 0) {
+    const fromReport = campaignAlertsFromLeads(leads, limit);
+    if (fromReport.length > 0) return fromReport;
+  }
+  return campaignAlertsFromCsv(limit);
+}
+
+function campaignAlertsFromLeads(leads: Lead[], limit: number): CampaignAlert[] {
+  type CampaignAgg = {
+    name: string;
+    engagements: number;
+    leads: Set<string>;
+    latestActivity: number;
+  };
+
+  const byCampaign = new Map<string, CampaignAgg>();
+  for (const lead of leads) {
+    const name = lead.source.trim();
+    if (!name || name === "[SDR] 2026-Engaged Contacts") continue;
+    const parsed = parseActivityDate(lead.lastActivity);
+    const existing = byCampaign.get(name) ?? {
+      name,
+      engagements: 0,
+      leads: new Set<string>(),
+      latestActivity: 0,
+    };
+    existing.engagements += 1;
+    if (lead.email) existing.leads.add(lead.email.trim().toLowerCase());
+    if (parsed) existing.latestActivity = Math.max(existing.latestActivity, parsed.getTime());
+    byCampaign.set(name, existing);
+  }
+
+  return Array.from(byCampaign.values())
+    .sort((a, b) => b.engagements - a.engagements)
+    .slice(0, limit)
+    .map((campaign, index) => {
+      const type = campaignType(campaign.name);
+      const shortName = shortCampaignName(campaign.name);
+      const uniqueLeads = campaign.leads.size || campaign.engagements;
+      const priority: CampaignAlert["priority"] =
+        campaign.engagements >= 20 || uniqueLeads >= 10 ? "high" : "medium";
+
+      return {
+        id: `campaign-alert-${index + 1}`,
+        campaignName: shortName,
+        campaignType: type,
+        message: `${type} campaign “${shortName}” has ${campaign.engagements} campaign member${campaign.engagements === 1 ? "" : "s"} across ${uniqueLeads} contact${uniqueLeads === 1 ? "" : "s"}.`,
+        reason: "From the connected Salesforce report",
+        engagementCount: campaign.engagements,
+        uniqueLeads,
+        priority,
+        createdAt: new Date(campaign.latestActivity || Date.now()).toISOString().slice(0, 10),
+      };
+    });
+}
+
+function campaignAlertsFromCsv(limit = 4): CampaignAlert[] {
   const rows = getCsvRows().filter(
     (row) => row.Email.trim() && row["Campaign Name"].trim()
   );
@@ -239,11 +295,12 @@ export function getNewCampaignAlerts(limit = 4): CampaignAlert[] {
     });
 }
 
-/** Convenience for pages that only need CSV-backed alerts. */
+/** Alerts for the overview. Live leads stay on the Salesforce report instead of the CSV export. */
 export function getOverviewAlerts(leads?: Lead[]) {
   const resolvedLeads = leads && leads.length > 0 ? leads : getCsvLeads();
+  const usingLiveLeads = Boolean(leads && leads.length > 0);
   return {
-    highIntentAlerts: getHighIntentAlerts(resolvedLeads),
-    campaignAlerts: getNewCampaignAlerts(),
+    highIntentAlerts: usingLiveLeads ? buildHighIntentAlerts(resolvedLeads) : getHighIntentAlerts(resolvedLeads),
+    campaignAlerts: getNewCampaignAlerts(usingLiveLeads ? resolvedLeads : undefined),
   };
 }

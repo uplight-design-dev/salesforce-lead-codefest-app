@@ -207,17 +207,34 @@ export class SalesforceClient {
    * GET /services/data/v64.0/analytics/reports/{reportId}
    */
   async fetchReport<T = SalesforceReportResponse>(
-    reportId: string
+    reportId: string,
+    timeoutMs = 8000
   ): Promise<T> {
-    const response = await fetch(
-      `${this.instanceUrl}/services/data/v64.0/analytics/reports/${reportId}`,
-      {
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          "Content-Type": "application/json",
-        },
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    let response: Response;
+    try {
+      response = await fetch(
+        `${this.instanceUrl}/services/data/v64.0/analytics/reports/${reportId}?includeDetails=true`,
+        {
+          headers: {
+            Authorization: `Bearer ${this.accessToken}`,
+            "Content-Type": "application/json",
+          },
+          signal: controller.signal,
+        }
+      );
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") {
+        throw new Error(
+          "Report run timed out. This report is too large to load on each page — filter it to a smaller saved set, then refresh."
+        );
       }
-    );
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
 
     if (!response.ok) {
       const errorBody = await response.text();
@@ -232,11 +249,27 @@ export class SalesforceClient {
 
 export type SalesforceReportDataCell = {
   label: string;
-  value?: string | number | null;
+  value?: unknown;
+};
+
+export type SalesforceReportGroupRef = {
+  label?: string;
+  value?: string | null;
 };
 
 export type SalesforceReportRow = {
   dataCells: SalesforceReportDataCell[];
+  /** Deepest grouping label, kept for callers that only need one. */
+  groupLabel?: string;
+  /** Grouping levels from the outside in, including raw lookup labels. */
+  groups?: SalesforceReportGroupRef[];
+};
+
+export type SalesforceGrouping = {
+  key: string;
+  label?: string;
+  value?: string | null;
+  groupings?: SalesforceGrouping[];
 };
 
 export type SalesforceReportResponse = {
@@ -245,7 +278,14 @@ export type SalesforceReportResponse = {
     reportId?: string;
   };
   reportMetadata?: {
-    detailColumns?: Array<{ name?: string; label?: string }>;
+    detailColumns?: Array<string | { name?: string; label?: string }>;
+    groupingsDown?: Array<string | { name?: string; label?: string }>;
+  };
+  reportExtendedMetadata?: {
+    detailColumnInfo?: Record<string, { label?: string }>;
+  };
+  groupingsDown?: {
+    groupings?: SalesforceGrouping[];
   };
   factMap?: Record<
     string,
@@ -254,3 +294,55 @@ export type SalesforceReportResponse = {
     }
   >;
 };
+
+function indexGroupChains(
+  nodes: SalesforceGrouping[] | undefined,
+  ancestors: SalesforceReportGroupRef[] = [],
+  map = new Map<string, SalesforceReportGroupRef[]>()
+): Map<string, SalesforceReportGroupRef[]> {
+  for (const group of nodes ?? []) {
+    const chain = [
+      ...ancestors,
+      { label: group.label, value: group.value ?? null },
+    ];
+    if (group.key) map.set(group.key, chain);
+    if (group.groupings?.length) indexGroupChains(group.groupings, chain, map);
+  }
+  return map;
+}
+
+function groupsForFactKey(
+  factKey: string,
+  groupings: Map<string, SalesforceReportGroupRef[]>
+): SalesforceReportGroupRef[] {
+  const downKey = factKey.split("!")[0] ?? "";
+  if (groupings.has(downKey)) return groupings.get(downKey) ?? [];
+  const parent = downKey.split("_")[0] ?? "";
+  return groupings.get(parent) ?? [];
+}
+
+/**
+ * Detail rows for a report run.
+ * Summary reports keep row data on each group key. The grand total key `T!T`
+ * is often present with an empty row list, so it cannot be preferred blindly.
+ */
+export function collectReportDetailRows(
+  response: SalesforceReportResponse
+): SalesforceReportRow[] {
+  const factMap = response.factMap ?? {};
+  const groupings = indexGroupChains(response.groupingsDown?.groupings);
+  const groupedRows = Object.entries(factMap)
+    .filter(([key]) => key !== "T!T")
+    .flatMap(([key, section]) => {
+      const groups = groupsForFactKey(key, groupings);
+      const groupLabel = (groups.at(-1)?.label ?? "").trim();
+      return (section.rows ?? []).map((row) => ({
+        ...row,
+        groupLabel: groupLabel && groupLabel !== "-" ? groupLabel : undefined,
+        groups,
+      }));
+    });
+
+  if (groupedRows.length > 0) return groupedRows;
+  return factMap["T!T"]?.rows ?? [];
+}

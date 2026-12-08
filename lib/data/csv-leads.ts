@@ -54,6 +54,22 @@ export const REQUIRED_CSV_COLUMNS = [
 
 type CsvRow = Record<(typeof CSV_COLUMNS)[number], string>;
 
+/** One campaign-member touch, whether it came from the CSV export or the live report. */
+export type EngagementRow = {
+  Owner: string;
+  "Full Name": string;
+  Title: string;
+  Company: string;
+  Email: string;
+  "Campaign Name": string;
+  "Member Status": string;
+  "Lead Status": string;
+  "Last Activity Date": string;
+  Segment: string;
+  "Account Health": string;
+  salesforceId?: string;
+};
+
 export type CsvSourceMeta = {
   filename: string;
   source: "upload" | "bundled" | "env" | "missing";
@@ -415,7 +431,7 @@ function groupRowsByEmail(rows: CsvRow[]): Map<string, CsvRow[]> {
 }
 
 /** Latest parseable activity date in the export — used as the 14-day window anchor. */
-function latestActivityDate(rows: CsvRow[]): Date {
+function latestActivityDate(rows: EngagementRow[]): Date {
   let latest = 0;
   for (const row of rows) {
     const parsed = parseActivityDate(row["Last Activity Date"]);
@@ -424,7 +440,7 @@ function latestActivityDate(rows: CsvRow[]): Date {
   return latest > 0 ? new Date(latest) : new Date();
 }
 
-function rowToActivity(row: CsvRow, index: number): EngagementActivity {
+function rowToActivity(row: EngagementRow, index: number): EngagementActivity {
   return {
     id: `activity-${index}`,
     date: formatIsoDate(row["Last Activity Date"]),
@@ -433,7 +449,11 @@ function rowToActivity(row: CsvRow, index: number): EngagementActivity {
   };
 }
 
-function buildLead(email: string, rows: CsvRow[], intentAsOf: Date): Lead {
+function buildLead(
+  email: string,
+  rows: EngagementRow[],
+  intentAsOf: Date
+): Lead {
   const sortedRows = [...rows].sort((a, b) => {
     const aDate = parseActivityDate(a["Last Activity Date"])?.getTime() ?? 0;
     const bDate = parseActivityDate(b["Last Activity Date"])?.getTime() ?? 0;
@@ -504,8 +524,10 @@ function buildLead(email: string, rows: CsvRow[], intentAsOf: Date): Lead {
   const statusAfterMql = applyMqlStatus(sourceStatus, mqlQualification);
   const status = applySqlStatus(statusAfterMql, sqlEligibility);
 
+  const salesforceId = firstNonEmpty(sortedRows.map((row) => row.salesforceId ?? ""));
+
   return {
-    id: leadIdFromEmail(email),
+    id: salesforceId || leadIdFromEmail(email),
     name,
     email: latest.Email.trim(),
     company,
@@ -541,6 +563,24 @@ function buildLead(email: string, rows: CsvRow[], intentAsOf: Date): Lead {
   };
 }
 
+/** Same scoring, timeline, and qualification the CSV export uses. */
+export function buildLeadsFromEngagementRows(rows: EngagementRow[]): Lead[] {
+  const usable = rows.filter((row) => row.Email.trim());
+  const intentAsOf = latestActivityDate(usable);
+  const grouped = new Map<string, EngagementRow[]>();
+
+  for (const row of usable) {
+    const email = row.Email.trim().toLowerCase();
+    const existing = grouped.get(email) ?? [];
+    existing.push(row);
+    grouped.set(email, existing);
+  }
+
+  return Array.from(grouped.entries())
+    .map(([email, emailRows]) => buildLead(email, emailRows, intentAsOf))
+    .sort((a, b) => b.engagementScore - a.engagementScore);
+}
+
 function loadCsvContent(): { rows: CsvRow[]; leads: Lead[] } {
   const csvPath = getCsvPath();
   if (!fs.existsSync(csvPath)) {
@@ -551,10 +591,7 @@ function loadCsvContent(): { rows: CsvRow[]; leads: Lead[] } {
   const content = fs.readFileSync(csvPath, "utf8");
   const rows = parseCsv(content);
   const intentAsOf = latestActivityDate(rows);
-  const grouped = groupRowsByEmail(rows);
-  const leads = Array.from(grouped.entries())
-    .map(([email, emailRows]) => buildLead(email, emailRows, intentAsOf))
-    .sort((a, b) => b.engagementScore - a.engagementScore);
+  const leads = buildLeadsFromEngagementRows(rows);
 
   console.log(
     `[csv-leads] Loaded ${leads.length} leads from ${path.basename(csvPath)} (intent window as of ${intentAsOf.toISOString().slice(0, 10)})`

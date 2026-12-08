@@ -1,11 +1,10 @@
 import { hasActiveConnection } from "@/lib/salesforce/token-store";
 import { isGoogleAnalyticsConfigured } from "@/lib/google-analytics/config";
 import { getReportConfig } from "@/lib/salesforce/reports";
-import { getSalesforceClient } from "@/lib/salesforce/client";
 import { getSalesforceLoginUrl, getSalesforceRedirectUri } from "@/lib/salesforce/config";
-import { probeSalesforceAccess } from "@/lib/salesforce/probe";
 import { hasAdminSession } from "@/lib/admin/session";
 import { getCsvSourceMeta } from "@/lib/data/csv-leads";
+import { BuildStamp } from "@/components/settings/build-stamp";
 import { SettingsIntegrations } from "@/components/settings/settings-integrations";
 import { Header } from "@/components/layout/header";
 import { PageContent } from "@/components/layout/page-content";
@@ -23,18 +22,6 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
   const oauthSucceeded = params.connected === "true";
   const salesforceConnected = oauthSucceeded || (await hasActiveConnection());
 
-  let salesforceProbe = null;
-  if (salesforceConnected) {
-    try {
-      const client = await getSalesforceClient();
-      if (client) {
-        salesforceProbe = await probeSalesforceAccess(client);
-      }
-    } catch (error) {
-      console.error("[settings] Salesforce probe failed:", error);
-    }
-  }
-
   return (
     <>
       <Header
@@ -43,6 +30,9 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
       />
 
       <PageContent>
+        <div className="mx-auto mb-6 max-w-2xl">
+          <BuildStamp />
+        </div>
         <SettingsIntegrations
           salesforceConnected={salesforceConnected}
           googleAnalyticsConfigured={isGoogleAnalyticsConfigured()}
@@ -50,7 +40,6 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
           salesforceReportId={getReportConfig()?.engagedContactsReportId}
           salesforceRedirectUri={getSalesforceRedirectUri()}
           salesforceLoginUrl={getSalesforceLoginUrl()}
-          salesforceProbe={salesforceProbe}
           connected={oauthSucceeded}
           error={params.error ? decodeURIComponent(params.error) : undefined}
           warning={params.warning}

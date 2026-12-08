@@ -1,12 +1,8 @@
 import { cookies } from "next/headers";
 import { NextRequest, NextResponse } from "next/server";
-import {
-  createSalesforceClient,
-  exchangeCodeForTokens,
-} from "@/lib/salesforce/client";
+import { exchangeCodeForTokens } from "@/lib/salesforce/client";
 import { getAppUrl } from "@/lib/salesforce/config";
 import { OAUTH_PKCE_COOKIE, OAUTH_STATE_COOKIE } from "@/lib/salesforce/oauth";
-import { probeSalesforceAccess } from "@/lib/salesforce/probe";
 import { setTokensOnResponse } from "@/lib/salesforce/token-store";
 
 const SETTINGS_PATH = "/settings";
@@ -18,9 +14,8 @@ const SETTINGS_PATH = "/settings";
  * 1. Salesforce redirects here with `code` and `state` query parameters.
  * 2. Verify the state matches the httpOnly cookie set in /connect (CSRF check).
  * 3. Exchange the authorization code for access + refresh tokens using the client secret.
- * 4. Probe report + Lead API access so Settings can show what was actually pulled.
- * 5. Store tokens on the redirect response (so Set-Cookie survives the 302).
- * 6. Redirect back to Settings with a success message.
+ * 4. Store tokens on the redirect response (so Set-Cookie survives the 302).
+ * 5. Redirect back to Settings. The report check runs in the browser after the page opens.
  */
 export async function GET(request: NextRequest) {
   const appUrl = getAppUrl();
@@ -68,14 +63,6 @@ export async function GET(request: NextRequest) {
 
   try {
     const tokens = await exchangeCodeForTokens(code, codeVerifier);
-    const client = createSalesforceClient(tokens);
-
-    try {
-      const probe = await probeSalesforceAccess(client);
-      console.log("[salesforce/callback] Access probe:", JSON.stringify(probe));
-    } catch (probeError) {
-      console.error("[salesforce/callback] Access probe failed:", probeError);
-    }
 
     const response = redirectWith({ connected: "true" });
 

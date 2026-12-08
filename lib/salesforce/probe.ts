@@ -4,6 +4,7 @@
  */
 
 import {
+  collectReportDetailRows,
   SalesforceClient,
   type SalesforceReportResponse,
 } from "./client";
@@ -80,13 +81,7 @@ function classifyHttpFailure(
 }
 
 function countReportRows(response: SalesforceReportResponse): number {
-  const factMap = response.factMap ?? {};
-  const primary = factMap["T!T"]?.rows;
-  if (primary) return primary.length;
-  return Object.values(factMap).reduce(
-    (sum, section) => sum + (section.rows?.length ?? 0),
-    0
-  );
+  return collectReportDetailRows(response).length;
 }
 
 async function probeEngagedContactsReport(
