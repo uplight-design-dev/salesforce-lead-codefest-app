@@ -1,11 +1,13 @@
+import { getLeadsResult } from "@/lib/salesforce/reports";
 import { Header } from "@/components/layout/header";
 import { PageContent } from "@/components/layout/page-content";
 import { Card } from "@/components/ui/card";
 import { StatCard } from "@/components/ui/stat-card";
 import { getTeamMetrics } from "@/lib/data/dashboard-data";
 
-export default function TeamPage() {
-  const teamMetrics = getTeamMetrics();
+export default async function TeamPage() {
+  const { leads, source } = await getLeadsResult();
+  const teamMetrics = getTeamMetrics(source.kind === "salesforce" ? leads : undefined);
 
   const totals = {
     followUp: Math.round(
@@ -22,6 +24,7 @@ export default function TeamPage() {
   return (
     <>
       <Header
+        dataSource={source}
         title="Team Performance"
         description="SDR metrics — follow-up rate, meetings booked, response time, and conversion."
       />

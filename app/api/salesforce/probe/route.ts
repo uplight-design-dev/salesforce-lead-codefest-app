@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { hasAdminSession } from "@/lib/admin/session";
 import { getSalesforceClient } from "@/lib/salesforce/client";
 import { probeSalesforceAccess } from "@/lib/salesforce/probe";
 
@@ -7,6 +8,9 @@ export const maxDuration = 15;
 
 /** Runs after Settings has already rendered so a large report cannot block navigation. */
 export async function GET() {
+  if (!(await hasAdminSession())) {
+    return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  }
   const client = await getSalesforceClient();
   if (!client) {
     return NextResponse.json({ connected: false });

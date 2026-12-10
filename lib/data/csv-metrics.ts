@@ -216,13 +216,22 @@ export function getCsvPipelineValue(leadsInput?: Lead[]): {
   };
 }
 
-export function getCsvTopCampaigns(): TopCampaign[] {
-  const rows = getCsvRows().filter((row) => row.Email.trim() && row["Campaign Name"].trim());
+export function getCsvTopCampaigns(leadsInput?: Lead[]): TopCampaign[] {
   const counts = new Map<string, number>();
 
-  for (const row of rows) {
-    const campaign = row["Campaign Name"].trim();
-    counts.set(campaign, (counts.get(campaign) ?? 0) + 1);
+  if (leadsInput) {
+    // Synced Salesforce leads carry their campaign in `source`.
+    for (const lead of leadsInput) {
+      const campaign = lead.source.trim();
+      if (!campaign || campaign === "[SDR] 2026-Engaged Contacts") continue;
+      counts.set(campaign, (counts.get(campaign) ?? 0) + 1);
+    }
+  } else {
+    const rows = getCsvRows().filter((row) => row.Email.trim() && row["Campaign Name"].trim());
+    for (const row of rows) {
+      const campaign = row["Campaign Name"].trim();
+      counts.set(campaign, (counts.get(campaign) ?? 0) + 1);
+    }
   }
 
   return Array.from(counts.entries())
@@ -273,8 +282,8 @@ export function getCsvIntelligencePulse(leadsInput?: Lead[]): IntelligenceInsigh
   });
 }
 
-export function getCsvTeamMetrics(): TeamMemberMetrics[] {
-  const leads = getCsvLeads();
+export function getCsvTeamMetrics(leadsInput?: Lead[]): TeamMemberMetrics[] {
+  const leads = leadsInput ?? getCsvLeads();
   const byOwner = new Map<string, Lead[]>();
 
   for (const lead of leads) {
@@ -296,9 +305,9 @@ export function getCsvTeamMetrics(): TeamMemberMetrics[] {
   return assigned;
 }
 
-export function getCsvAlignmentMetrics(): AlignmentMetrics {
-  const leads = getCsvLeads();
-  const pipeline = getCsvPipelineMetrics();
+export function getCsvAlignmentMetrics(leadsInput?: Lead[]): AlignmentMetrics {
+  const leads = leadsInput ?? getCsvLeads();
+  const pipeline = getCsvPipelineMetrics(leads);
 
   return {
     leadsAcceptedBySales: leads.filter((lead) => lead.owner !== "Unassigned").length,
@@ -307,8 +316,8 @@ export function getCsvAlignmentMetrics(): AlignmentMetrics {
   };
 }
 
-export function getCsvSustainabilityMetrics(): SustainabilityMetrics {
-  const leads = getCsvLeads();
+export function getCsvSustainabilityMetrics(leadsInput?: Lead[]): SustainabilityMetrics {
+  const leads = leadsInput ?? getCsvLeads();
   const touchpoints = totalTouchpoints(leads);
 
   return {

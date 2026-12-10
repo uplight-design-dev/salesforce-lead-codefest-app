@@ -7,6 +7,7 @@ import type { DataSource } from "@/lib/types/data-source";
 
 const REASON_COPY: Record<NonNullable<DataSource["reason"]>, string> = {
   not_connected: "Salesforce not connected — using fallback",
+  not_synced: "Salesforce hasn't been synced yet — an admin needs to run a sync. Showing the backup file for now.",
   empty_report: "Salesforce report returned no rows — using fallback",
   fetch_error: "Salesforce fetch failed — using fallback",
   report_not_configured: "Salesforce report not configured — using fallback",
@@ -25,7 +26,7 @@ const KIND_META: Record<
     Icon: Cloud,
     accent: "bg-emerald-50 text-emerald-800",
     dot: "bg-uplight-green",
-    summary: "Live sandbox report data",
+    summary: "Synced Salesforce report data",
   },
   csv: {
     Icon: FileSpreadsheet,
@@ -125,6 +126,20 @@ export function NotificationMenu({ source }: NotificationMenuProps) {
                     <p className="mt-0.5 text-sm font-semibold">{source.label}</p>
                     <p className="mt-1 text-xs opacity-90">{meta.summary}</p>
                     <p className="mt-2 break-all text-xs opacity-80">{source.detail}</p>
+                    {source.syncedAt && (
+                      <p className="mt-2 text-xs opacity-80">
+                        Last synced{" "}
+                        {new Date(source.syncedAt).toLocaleString("en-US", {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        })}
+                      </p>
+                    )}
+                    {source.partial && (
+                      <p className="mt-2 text-xs font-medium text-amber-800">
+                        Salesforce returned only part of this report (API row limit). Narrow the report filters.
+                      </p>
+                    )}
                     {source.reason && (
                       <p className="mt-2 text-xs opacity-80">
                         {REASON_COPY[source.reason]}

@@ -13,6 +13,14 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+## How the Salesforce data reaches visitors
+
+1. An **admin** signs in (sidebar → Admin), opens **Settings**, connects Salesforce once (OAuth), and presses **Sync from Salesforce**.
+2. The sync runs the report one time and stores a snapshot in shared storage (Upstash Redis). The Salesforce refresh token is stored encrypted there too.
+3. **Everyone else** just reads the snapshot. Visitors never sign in to Salesforce and never trigger a Salesforce call.
+
+Until the first sync, pages show the bundled backup CSV.
+
 ## Environment variables
 
 Copy `.env.example` to `.env.local` and configure:
@@ -25,6 +33,12 @@ Copy `.env.example` to `.env.local` and configure:
 | `SALESFORCE_REDIRECT_URI` | OAuth callback — must match Connected App exactly |
 | `SALESFORCE_LOGIN_URL` | `https://uplight--partial2.sandbox.my.salesforce.com` (partial2 sandbox OAuth) |
 | `SALESFORCE_ENGAGED_CONTACTS_REPORT_ID` | Report ID for [SDR] 2026-Engaged Contacts |
+| `ADMIN_PASSWORD` | Admin sign-in password (**required in production**, no default) |
+| `SESSION_SECRET` | 32+ random chars; signs admin sessions and encrypts the stored refresh token (**required in production**) |
+| `KV_REST_API_URL` / `KV_REST_API_TOKEN` | Upstash Redis REST credentials. Added automatically when you attach Upstash Redis from Vercel Storage |
+| `EMBED_ALLOWED_ORIGINS` | Optional. Origins allowed to frame the app (Uplight Labs) |
+
+Locally, with no Redis variables set, snapshots are written to `.data/` so you can develop without Upstash.
 
 **Salesforce OAuth:** Add your callback URL to the Connected App under **OAuth Settings → Callback URL**. For local dev:
 
@@ -54,6 +68,7 @@ In your Vercel project → **Settings → Environment Variables**, set:
 | `SALESFORCE_REDIRECT_URI` | `https://salesforce-lead-codefest-app.vercel.app/api/salesforce/callback` |
 | `SALESFORCE_LOGIN_URL` | `https://uplight--partial2.sandbox.my.salesforce.com` |
 | `SALESFORCE_ENGAGED_CONTACTS_REPORT_ID` | `00OWE00000DaPek2AF` |
+| `ADMIN_PASSWORD`, `SESSION_SECRET` | Your own values (see above) |
 
 Redeploy after saving env vars.
 
@@ -70,14 +85,14 @@ Save and wait a few minutes for Salesforce to propagate changes.
 
 ### 3. Connect
 
-Open [Settings](https://salesforce-lead-codefest-app.vercel.app/settings) on the live app and click **Connect Salesforce**.
+Sign in as admin, open [Settings](https://salesforce-lead-codefest-app.vercel.app/settings), click **Connect Salesforce**, then **Sync from Salesforce**.
 
-The dashboard renders with mock data when Salesforce is not connected. Live report data requires OAuth plus valid env vars.
+Before the first sync the dashboard shows the backup CSV. Synced data requires OAuth, valid env vars, and the Redis storage above.
 
 ## Features
 
 - Overview dashboard with pipeline KPIs and deal momentum
-- Leads table synced from Salesforce report `[SDR] 2026-Engaged Contacts`
+- Leads table from the last admin sync of Salesforce report `[SDR] 2026-Engaged Contacts`
 - Lead detail pages with engagement timeline
 - Salesforce OAuth connect flow (Settings)
 - Google Analytics integration (placeholder)

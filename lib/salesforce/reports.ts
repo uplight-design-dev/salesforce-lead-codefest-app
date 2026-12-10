@@ -11,7 +11,7 @@ import {
   type SalesforceClient,
   type SalesforceReportResponse,
 } from "./client";
-import { cookies } from "next/headers";
+import { getSnapshot } from "./snapshot";
 import {
   buildLeadsFromEngagementRows,
   type EngagementRow,
@@ -74,25 +74,25 @@ function mockSource(
   };
 }
 
-function withOverrides(result: LeadsResult): LeadsResult {
+async function withOverrides(result: LeadsResult): Promise<LeadsResult> {
   return {
     ...result,
-    leads: sortLeadsForDisplay(applyStatusOverrides(result.leads)),
+    leads: sortLeadsForDisplay(await applyStatusOverrides(result.leads)),
   };
 }
 
-function getFallbackLeadsResult(
+async function getFallbackLeadsResult(
   reason: NonNullable<DataSource["reason"]>
-): LeadsResult {
+): Promise<LeadsResult> {
   const csvLeads = getCsvLeads();
   if (csvLeads.length > 0) {
-    return withOverrides({ leads: csvLeads, source: csvSource(reason) });
+    return await withOverrides({ leads: csvLeads, source: csvSource(reason) });
   }
 
   console.log(
     "[salesforce/reports] Using mock leads — CSV not found and Salesforce is not connected."
   );
-  return withOverrides({ leads: mockLeads, source: mockSource(reason) });
+  return await withOverrides({ leads: mockLeads, source: mockSource(reason) });
 }
 
 export type SalesforceReportConfig = {
@@ -461,34 +461,6 @@ function segmentFromCells(cells: ReportCell[]): string {
   return "";
 }
 
-const REPORT_BACKOFF_COOKIE = "sf_report_backoff";
-let reportBackoff: { reportId: string; until: number } | null = null;
-
-async function reportBackoffActive(reportId: string): Promise<boolean> {
-  if (reportBackoff?.reportId === reportId && Date.now() < reportBackoff.until) return true;
-  try {
-    const jar = await cookies();
-    return jar.get(REPORT_BACKOFF_COOKIE)?.value === reportId;
-  } catch {
-    return false;
-  }
-}
-
-async function rememberReportBackoff(reportId: string): Promise<void> {
-  reportBackoff = { reportId, until: Date.now() + 10 * 60 * 1000 };
-  try {
-    const jar = await cookies();
-    jar.set(REPORT_BACKOFF_COOKIE, reportId, {
-      httpOnly: true,
-      sameSite: "lax",
-      path: "/",
-      maxAge: 60 * 10,
-    });
-  } catch (error) {
-    console.warn("[salesforce/reports] Report backoff kept in memory only:", error);
-  }
-}
-
 function idKey(id: string): string {
   return id.slice(0, 15);
 }
@@ -635,34 +607,29 @@ async function hydrateTouches(
   });
 }
 
-async function fetchEngagedContactsReport(): Promise<{
+/**
+ * Runs the engaged-contacts report against Salesforce. ONLY called by the admin
+ * sync (never during a page view). Returns null when Salesforce isn't connected.
+ */
+export async function fetchEngagedContactsFromSalesforce(): Promise<{
   leads: Lead[];
   reportName: string;
   reportId: string;
+  touchCount: number;
+  reportComplete: boolean;
 } | null> {
   const reportId = getEngagedContactsReportId();
   const client = await getSalesforceClient();
+  if (!client || !reportId) return null;
 
-  if (!client || !reportId) {
-    return null;
-  }
-
-  if (await reportBackoffActive(reportId)) {
-    throw new Error(
-      "Report run skipped. The last attempt timed out because the saved report is too large. Filter it down and reconnect, or wait a few minutes."
-    );
-  }
-
-  try {
-    const response = await client.fetchReport(reportId);
-    return await finishEngagedContactsReport(response, reportId, client);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/timed out|too large/i.test(message)) {
-      await rememberReportBackoff(reportId);
-    }
-    throw error;
-  }
+  // Sync runs in its own request (maxDuration 300s), so allow the report time to finish.
+  const response = await client.fetchReport(reportId, 150_000);
+  const result = await finishEngagedContactsReport(response, reportId, client);
+  return {
+    ...result,
+    // Salesforce sets allData=false when it cut the result at the API row cap.
+    reportComplete: response.allData !== false,
+  };
 }
 
 async function finishEngagedContactsReport(
@@ -673,6 +640,7 @@ async function finishEngagedContactsReport(
   leads: Lead[];
   reportName: string;
   reportId: string;
+  touchCount: number;
 }> {
   const reportName =
     response.attributes?.reportName ?? ENGAGED_CONTACTS_REPORT_NAME;
@@ -682,6 +650,7 @@ async function finishEngagedContactsReport(
     leads: buildLeadsFromEngagementRows(touches),
     reportName,
     reportId,
+    touchCount: touches.length,
   };
 }
 
@@ -691,35 +660,30 @@ async function finishEngagedContactsReport(
  */
 export async function getLeadsResult(): Promise<LeadsResult> {
   try {
-    const result = await fetchEngagedContactsReport();
-    if (!result) {
-      console.log(
-        "[salesforce/reports] Salesforce not connected — using SDR Lead Tracker CSV."
-      );
-      return getFallbackLeadsResult("not_connected");
+    const snapshot = await getSnapshot();
+    if (snapshot && snapshot.leads.length > 0) {
+      return await withOverrides({
+        leads: snapshot.leads,
+        source: {
+          kind: "salesforce",
+          label: "Salesforce",
+          detail: `${snapshot.reportName} (${snapshot.reportId})`,
+          syncedAt: snapshot.syncedAt,
+          partial: snapshot.reportComplete === false,
+        },
+      });
     }
-
-    console.log(
-      `[salesforce/reports] Loaded ${result.leads.length} rows from "${result.reportName}" (${result.reportId}).`
-    );
-
-    if (result.leads.length === 0) {
-      return getFallbackLeadsResult("empty_report");
-    }
-
-    return withOverrides({
-      leads: result.leads,
-      source: salesforceSource(result.reportName, result.reportId),
-    });
+    console.log("[salesforce/reports] No synced snapshot yet — using SDR Lead Tracker CSV.");
+    return await getFallbackLeadsResult("not_synced");
   } catch (error) {
-    console.error("[salesforce/reports] Failed to fetch engaged contacts report:", error);
-    return getFallbackLeadsResult("fetch_error");
+    console.error("[salesforce/reports] Could not read synced snapshot:", error);
+    return await getFallbackLeadsResult("fetch_error");
   }
 }
 
 /**
- * Returns leads from [SDR] 2026-Engaged Contacts when Salesforce is connected.
- * Falls back to the SDR Lead Tracker CSV, then mock data.
+ * Returns leads from the last admin sync of [SDR] 2026-Engaged Contacts.
+ * Falls back to the SDR Lead Tracker CSV, then mock data, until the first sync.
  */
 export async function getLeads(): Promise<Lead[]> {
   const { leads } = await getLeadsResult();
@@ -736,7 +700,7 @@ export async function getLeadById(id: string): Promise<Lead | undefined> {
  */
 export async function fetchPipelineResult(): Promise<PipelineResult> {
   const reportConfig = getReportConfig();
-  const client = await getSalesforceClient();
+  const client = await getSalesforceClient().catch(() => null);
 
   if (!client || !reportConfig?.pipelineReportId) {
     const csvPipeline = getCsvPipelineMetrics();

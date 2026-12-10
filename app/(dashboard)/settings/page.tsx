@@ -1,4 +1,5 @@
 import { hasActiveConnection } from "@/lib/salesforce/token-store";
+import { getSnapshot } from "@/lib/salesforce/snapshot";
 import { isGoogleAnalyticsConfigured } from "@/lib/google-analytics/config";
 import { getReportConfig } from "@/lib/salesforce/reports";
 import { getSalesforceLoginUrl, getSalesforceRedirectUri } from "@/lib/salesforce/config";
@@ -20,13 +21,15 @@ type SettingsPageProps = {
 export default async function SettingsPage({ searchParams }: SettingsPageProps) {
   const params = await searchParams;
   const oauthSucceeded = params.connected === "true";
+  const isAdmin = await hasAdminSession();
   const salesforceConnected = oauthSucceeded || (await hasActiveConnection());
+  const snapshot = await getSnapshot().catch(() => null);
 
   return (
     <>
       <Header
         title="Settings"
-        description="Connect data sources — Salesforce reports, Google Analytics, and Lead Tracker CSV uploads."
+        description="Connection and data-sync status for Salesforce and other sources."
       />
 
       <PageContent>
@@ -44,7 +47,10 @@ export default async function SettingsPage({ searchParams }: SettingsPageProps) 
           error={params.error ? decodeURIComponent(params.error) : undefined}
           warning={params.warning}
           csvMeta={getCsvSourceMeta()}
-          csvAdminAuthenticated={await hasAdminSession()}
+          csvAdminAuthenticated={isAdmin}
+          isAdmin={isAdmin}
+          showCsvUpload={!process.env.VERCEL}
+          lastSyncedAt={snapshot?.syncedAt}
         />
       </PageContent>
     </>

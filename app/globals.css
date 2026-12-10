@@ -44,3 +44,14 @@
     opacity: 1;
   }
 }
+
+/* Framed inside Uplight Labs: the Labs left rail replaces this app's sidebar. */
+.embed-only {
+  display: none;
+}
+[data-embedded] .embed-only {
+  display: flex;
+}
+[data-embedded] .app-sidebar {
+  display: none;
+}

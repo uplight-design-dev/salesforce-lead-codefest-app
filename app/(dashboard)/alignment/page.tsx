@@ -1,16 +1,19 @@
+import { getLeadsResult } from "@/lib/salesforce/reports";
 import { Header } from "@/components/layout/header";
 import { PageContent } from "@/components/layout/page-content";
 import { Card } from "@/components/ui/card";
 import { StatCard } from "@/components/ui/stat-card";
 import { getAlignmentMetrics, hasCsvLeadData } from "@/lib/data/dashboard-data";
 
-export default function AlignmentPage() {
-  const alignment = getAlignmentMetrics();
+export default async function AlignmentPage() {
+  const { leads, source } = await getLeadsResult();
+  const alignment = getAlignmentMetrics(source.kind === "salesforce" ? leads : undefined);
   const fromCsv = hasCsvLeadData();
 
   return (
     <>
       <Header
+        dataSource={source}
         title="Sales & Marketing Alignment"
         description="Measure leads accepted by Sales, marketing-generated pipeline, and revenue attribution."
       />

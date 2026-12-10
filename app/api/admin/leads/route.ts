@@ -70,7 +70,7 @@ export async function PUT(request: Request) {
     overrides[update.id] = update.status;
   }
 
-  setStatusOverrides(overrides);
+  await setStatusOverrides(overrides);
 
   return NextResponse.json({ ok: true, updated: Object.keys(overrides).length });
 }

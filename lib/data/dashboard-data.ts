@@ -51,7 +51,8 @@ export function getPipelineValue(leads?: Lead[]) {
   return hasCsvData() ? getCsvPipelineValue() : mockPipelineValue;
 }
 
-export function getTopCampaigns() {
+export function getTopCampaigns(leads?: Lead[]) {
+  if (leads) return getCsvTopCampaigns(leads);
   return hasCsvData() ? getCsvTopCampaigns() : mockTopCampaigns;
 }
 
@@ -74,15 +75,18 @@ export function getFunnelStages(leads?: Lead[]) {
     : mockFunnelStages;
 }
 
-export function getTeamMetrics() {
+export function getTeamMetrics(leads?: Lead[]) {
+  if (leads) return getCsvTeamMetrics(leads);
   return hasCsvData() ? getCsvTeamMetrics() : mockTeamMetrics;
 }
 
-export function getAlignmentMetrics() {
+export function getAlignmentMetrics(leads?: Lead[]) {
+  if (leads) return getCsvAlignmentMetrics(leads);
   return hasCsvData() ? getCsvAlignmentMetrics() : mockAlignment;
 }
 
-export function getSustainabilityMetrics() {
+export function getSustainabilityMetrics(leads?: Lead[]) {
+  if (leads) return getCsvSustainabilityMetrics(leads);
   return hasCsvData() ? getCsvSustainabilityMetrics() : mockSustainability;
 }
 

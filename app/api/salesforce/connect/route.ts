@@ -1,6 +1,7 @@
 import { randomBytes } from "crypto";
 import { cookies } from "next/headers";
 import { NextResponse } from "next/server";
+import { hasAdminSession } from "@/lib/admin/session";
 import { buildAuthorizeUrl, getAppUrl, getSalesforceConfig } from "@/lib/salesforce/config";
 import { OAUTH_PKCE_COOKIE, OAUTH_STATE_COOKIE } from "@/lib/salesforce/oauth";
 import { generateCodeChallenge, generateCodeVerifier } from "@/lib/salesforce/pkce";
@@ -22,6 +23,13 @@ const OAUTH_COOKIE_OPTIONS = {
  * 3. Redirect the browser to Salesforce's authorization endpoint.
  */
 export async function GET() {
+  // Only an admin may (re)connect the shared Salesforce link.
+  if (!(await hasAdminSession())) {
+    return NextResponse.redirect(
+      new URL("/settings?error=Admin%20sign-in%20required%20to%20connect%20Salesforce.", getAppUrl())
+    );
+  }
+
   try {
     const config = getSalesforceConfig();
 

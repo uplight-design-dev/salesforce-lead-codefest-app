@@ -32,6 +32,8 @@ export type SalesforceQueryResult<T = Record<string, unknown>> = {
 type SalesforceClientOptions = {
   accessToken: string;
   instanceUrl: string;
+  /** Returns a fresh access token; called once when Salesforce answers 401. */
+  onUnauthorized?: () => Promise<string>;
 };
 
 /**
@@ -81,6 +83,7 @@ export async function exchangeCodeForTokens(
       typeof data.expires_in === "number" && data.expires_in > 0
         ? data.expires_in
         : DEFAULT_ACCESS_TOKEN_TTL_SECONDS,
+    connectedAt: Date.now(),
   };
 
   await saveTokens(tokens);
@@ -88,8 +91,8 @@ export async function exchangeCodeForTokens(
 }
 
 /**
- * Step 2 (future): refresh an expired access token using the stored refresh token.
- * TODO: Call this automatically before API requests when access token is near expiry.
+ * Step 2: refresh an expired access token using the stored refresh token.
+ * Called automatically by the client before expiry and on a 401.
  */
 export async function refreshAccessToken(): Promise<SalesforceTokens> {
   const existing = await getTokens();
@@ -133,28 +136,50 @@ export async function refreshAccessToken(): Promise<SalesforceTokens> {
       typeof data.expires_in === "number" && data.expires_in > 0
         ? data.expires_in
         : DEFAULT_ACCESS_TOKEN_TTL_SECONDS,
+    connectedAt: existing.connectedAt,
   };
 
   await saveTokens(tokens);
   return tokens;
 }
 
-/** Returns an authenticated client using stored tokens, or null if not connected. */
+/** Refresh a little before the access token actually expires. */
+const REFRESH_SKEW_MS = 5 * 60 * 1000;
+
+/**
+ * Returns an authenticated client using the stored connection, or null if
+ * Salesforce isn't connected. Refreshes the access token when it is near
+ * expiry, and the client retries once on a 401.
+ */
 export async function getSalesforceClient(): Promise<SalesforceClient | null> {
-  const tokens = await getTokens();
+  let tokens = await getTokens();
   if (!tokens) return null;
 
-  return createSalesforceClient(tokens);
+  const expiresAt = tokens.issuedAt + tokens.expiresIn * 1000;
+  if (tokens.refreshToken && Date.now() > expiresAt - REFRESH_SKEW_MS) {
+    try {
+      tokens = await refreshAccessToken();
+    } catch (error) {
+      console.error("[salesforce/client] Proactive token refresh failed:", error);
+    }
+  }
+
+  return createSalesforceClient(tokens, tokens.refreshToken ? refreshAccessTokenValue : undefined);
+}
+
+async function refreshAccessTokenValue(): Promise<string> {
+  return (await refreshAccessToken()).accessToken;
 }
 
 /** Builds a client from tokens already in hand (e.g. right after OAuth exchange). */
-export function createSalesforceClient(tokens: {
-  accessToken: string;
-  instanceUrl: string;
-}): SalesforceClient {
+export function createSalesforceClient(
+  tokens: { accessToken: string; instanceUrl: string },
+  onUnauthorized?: () => Promise<string>
+): SalesforceClient {
   return new SalesforceClient({
     accessToken: tokens.accessToken,
     instanceUrl: tokens.instanceUrl,
+    onUnauthorized,
   });
 }
 
@@ -164,8 +189,10 @@ export function createSalesforceClient(tokens: {
 export class SalesforceClient {
   private accessToken: string;
   private instanceUrl: string;
+  private onUnauthorized?: () => Promise<string>;
 
   constructor(options: SalesforceClientOptions) {
+    this.onUnauthorized = options.onUnauthorized;
     this.accessToken = options.accessToken;
     this.instanceUrl = options.instanceUrl.replace(/\/$/, "");
   }
@@ -173,6 +200,22 @@ export class SalesforceClient {
   /** Org instance URL returned by Salesforce OAuth (no trailing slash). */
   getInstanceUrl(): string {
     return this.instanceUrl;
+  }
+
+  /** fetch with bearer auth; on a 401 refresh the token once and retry. */
+  private async authedFetch(url: string, signal?: AbortSignal): Promise<Response> {
+    const send = () =>
+      fetch(url, {
+        headers: { Authorization: `Bearer ${this.accessToken}`, "Content-Type": "application/json" },
+        signal,
+        cache: "no-store",
+      });
+    let response = await send();
+    if (response.status === 401 && this.onUnauthorized) {
+      this.accessToken = await this.onUnauthorized();
+      response = await send();
+    }
+    return response;
   }
 
   /**
@@ -185,12 +228,7 @@ export class SalesforceClient {
     const url = new URL(`${this.instanceUrl}/services/data/v64.0/query`);
     url.searchParams.set("q", soql);
 
-    const response = await fetch(url.toString(), {
-      headers: {
-        Authorization: `Bearer ${this.accessToken}`,
-        "Content-Type": "application/json",
-      },
-    });
+    const response = await this.authedFetch(url.toString());
 
     if (!response.ok) {
       const errorBody = await response.text();
@@ -215,20 +253,14 @@ export class SalesforceClient {
 
     let response: Response;
     try {
-      response = await fetch(
+      response = await this.authedFetch(
         `${this.instanceUrl}/services/data/v64.0/analytics/reports/${reportId}?includeDetails=true`,
-        {
-          headers: {
-            Authorization: `Bearer ${this.accessToken}`,
-            "Content-Type": "application/json",
-          },
-          signal: controller.signal,
-        }
+        controller.signal
       );
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
         throw new Error(
-          "Report run timed out. This report is too large to load on each page — filter it to a smaller saved set, then refresh."
+          "Report run timed out. Filter the saved report to a smaller set in Salesforce, then sync again."
         );
       }
       throw error;
@@ -273,6 +305,8 @@ export type SalesforceGrouping = {
 };
 
 export type SalesforceReportResponse = {
+  /** false when Salesforce truncated the report (sync API caps detail rows at 2,000). */
+  allData?: boolean;
   attributes?: {
     reportName?: string;
     reportId?: string;

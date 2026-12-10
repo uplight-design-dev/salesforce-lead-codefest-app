@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import {
+  isAdminLoginConfigured,
   isValidAdminCredentials,
   setAdminSessionOnResponse,
 } from "@/lib/admin/session";
@@ -16,6 +17,13 @@ export async function POST(request: Request) {
   const username = body.username?.trim() ?? "";
   const password = body.password ?? "";
 
+  if (!isAdminLoginConfigured()) {
+    return NextResponse.json(
+      { error: "Admin login is not configured. Set ADMIN_PASSWORD and SESSION_SECRET." },
+      { status: 503 }
+    );
+  }
+
   if (!isValidAdminCredentials(username, password)) {
     return NextResponse.json(
       { error: "Invalid username or password." },
@@ -24,6 +32,6 @@ export async function POST(request: Request) {
   }
 
   const response = NextResponse.json({ ok: true });
-  setAdminSessionOnResponse(response);
+  setAdminSessionOnResponse(response, username);
   return response;
 }

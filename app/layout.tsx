@@ -6,11 +6,11 @@ const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
 
 export const metadata: Metadata = {
   metadataBase: new URL(appUrl),
-  title: "uplight IQ | Lead Intelligence",
+  title: "Lead Intelligence | Uplight Labs",
   description:
     "Central dashboard for lead health, Salesforce pipeline visibility, and uplight.com engagement.",
   openGraph: {
-    title: "uplight IQ | Lead Intelligence",
+    title: "Lead Intelligence | Uplight Labs",
     description:
       "Central dashboard for lead health, Salesforce pipeline visibility, and uplight.com engagement.",
     images: [
@@ -18,7 +18,7 @@ export const metadata: Metadata = {
         url: "/og-image.jpg",
         width: 1200,
         height: 630,
-        alt: "uplight IQ",
+        alt: "Lead Intelligence",
       },
     ],
   },
@@ -35,6 +35,15 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
+      <head>
+        {/* Flag framed pages before first paint so the sidebar never flashes inside Labs. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              "try{if(window.self!==window.top)document.documentElement.setAttribute('data-embedded','1')}catch(e){document.documentElement.setAttribute('data-embedded','1')}",
+          }}
+        />
+      </head>
       <body className={`${markOT.variable} font-sans`}>{children}</body>
     </html>
   );

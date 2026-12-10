@@ -39,7 +39,7 @@ export default async function OverviewPage({ searchParams }: OverviewPageProps) 
   const overviewKpis = getOverviewKpis(leads);
   const pipelineStages = getPipelineStages(leads);
   const pipelineValue = getPipelineValue(leads);
-  const topCampaigns = getTopCampaigns();
+  const topCampaigns = getTopCampaigns(source.kind === "salesforce" ? leads : undefined);
   const intelligencePulse = getIntelligencePulse(leads);
   const { highIntentAlerts, campaignAlerts } = getOverviewAlerts(leads);
 

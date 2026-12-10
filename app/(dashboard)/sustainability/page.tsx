@@ -1,12 +1,14 @@
 import { Leaf } from "lucide-react";
+import { getLeadsResult } from "@/lib/salesforce/reports";
 import { Header } from "@/components/layout/header";
 import { PageContent } from "@/components/layout/page-content";
 import { Card } from "@/components/ui/card";
 import { StatCard } from "@/components/ui/stat-card";
 import { getSustainabilityMetrics } from "@/lib/data/dashboard-data";
 
-export default function SustainabilityPage() {
-  const sustainability = getSustainabilityMetrics();
+export default async function SustainabilityPage() {
+  const { leads, source } = await getLeadsResult();
+  const sustainability = getSustainabilityMetrics(source.kind === "salesforce" ? leads : undefined);
   const totalEnergy =
     sustainability.aiQueriesProcessed * sustainability.energyPerQueryWh;
   const totalCarbon =
@@ -15,6 +17,7 @@ export default function SustainabilityPage() {
   return (
     <>
       <Header
+        dataSource={source}
         title="AI Energy Dashboard"
         description="Track AI requests processed and estimated energy / carbon footprint — Code Fest sustainability feature."
       />
