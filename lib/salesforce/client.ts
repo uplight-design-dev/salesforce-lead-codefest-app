@@ -312,6 +312,10 @@ export type SalesforceReportResponse = {
     reportId?: string;
   };
   reportMetadata?: {
+    reportFormat?: string;
+    scope?: string;
+    standardDateFilter?: { column?: string; durationValue?: string } | null;
+    reportFilters?: Array<{ column?: string; operator?: string }>;
     detailColumns?: Array<string | { name?: string; label?: string }>;
     groupingsDown?: Array<string | { name?: string; label?: string }>;
   };

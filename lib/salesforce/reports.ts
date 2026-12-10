@@ -624,6 +624,26 @@ export async function fetchEngagedContactsFromSalesforce(): Promise<{
 
   // Sync runs in its own request (maxDuration 300s), so allow the report time to finish.
   const response = await client.fetchReport(reportId, 150_000);
+  const rawRows = collectReportDetailRows(response).length;
+  if (rawRows === 0) {
+    // Tell the admin *why* it may be empty, using what Salesforce says about the report.
+    const meta = response.reportMetadata;
+    const facts = [
+      `format ${meta?.reportFormat ?? "unknown"}`,
+      `scope "${meta?.scope ?? "unknown"}"`,
+      `${meta?.reportFilters?.length ?? 0} filter(s)`,
+      meta?.standardDateFilter?.durationValue
+        ? `date filter "${meta.standardDateFilter.durationValue}" on ${meta.standardDateFilter.column ?? "a date field"}`
+        : "no date filter",
+      `${response.reportMetadata?.detailColumns?.length ?? 0} columns`,
+      `allData=${String(response.allData)}`,
+    ].join(", ");
+    throw new Error(
+      `Salesforce returned 0 detail rows for report ${reportId} (${facts}). ` +
+        "Open the report in Salesforce while signed in as the connected user: if it shows rows there, " +
+        "its scope or filters (e.g. 'My campaigns', a date range) are hiding them from this connection."
+    );
+  }
   const result = await finishEngagedContactsReport(response, reportId, client);
   return {
     ...result,
