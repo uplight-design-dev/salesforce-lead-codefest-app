@@ -220,11 +220,18 @@ export function getCsvTopCampaigns(leadsInput?: Lead[]): TopCampaign[] {
   const counts = new Map<string, number>();
 
   if (leadsInput) {
-    // Synced Salesforce leads carry their campaign in `source`.
+    // Synced Salesforce leads: count each person once per full campaign name.
     for (const lead of leadsInput) {
-      const campaign = lead.source.trim();
-      if (!campaign || campaign === "[SDR] 2026-Engaged Contacts") continue;
-      counts.set(campaign, (counts.get(campaign) ?? 0) + 1);
+      const seen = new Set<string>();
+      for (const activity of lead.activities) {
+        const campaign = activity.campaign?.trim();
+        if (!campaign || seen.has(campaign)) continue;
+        seen.add(campaign);
+        counts.set(campaign, (counts.get(campaign) ?? 0) + 1);
+      }
+      if (!seen.size && lead.campaign) {
+        counts.set(lead.campaign, (counts.get(lead.campaign) ?? 0) + 1);
+      }
     }
   } else {
     const rows = getCsvRows().filter((row) => row.Email.trim() && row["Campaign Name"].trim());
@@ -239,9 +246,9 @@ export function getCsvTopCampaigns(leadsInput?: Lead[]): TopCampaign[] {
     .slice(0, 4)
     .map(([name, count], index) => ({
       id: `campaign-${index + 1}`,
-      name: shortCampaignName(name),
+      name: leadsInput ? name : shortCampaignName(name),
       type: campaignType(name),
-      metric: `${count} engagement${count === 1 ? "" : "s"}`,
+      metric: `${count} ${leadsInput ? "contact" : "engagement"}${count === 1 ? "" : "s"}`,
     }));
 }
 
