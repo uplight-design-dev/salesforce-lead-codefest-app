@@ -426,7 +426,9 @@ function parseReportTouches(response: SalesforceReportResponse): EngagementRow[]
 
     const columnCompany = getCell(companyIndex);
     const columnCampaign = getCell(campaignIndex);
-    const campaign = columnCampaign || campaignFromGroup;
+    // The report is grouped by Campaign Name; that grouping is the real name. A loose
+    // "campaign" detail column (e.g. a solution/category field) must not override it.
+    const campaign = campaignFromGroup || columnCampaign;
     const company =
       isUsableCompany(columnCompany) && columnCompany !== campaign
         ? columnCompany
