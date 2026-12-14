@@ -446,6 +446,7 @@ function rowToActivity(row: EngagementRow, index: number): EngagementActivity {
     date: formatIsoDate(row["Last Activity Date"]),
     activity: activityLabel(row["Member Status"], row["Campaign Name"]),
     source: activitySource(row["Member Status"], row["Campaign Name"]),
+    campaign: (row["Campaign Name"] || "").trim() || undefined,
   };
 }
 
@@ -544,6 +545,7 @@ function buildLead(
     momentum: momentumFromSignals(accountHealth, lastActivity),
     lastActivity,
     source: campaignChannel(latest["Campaign Name"]),
+    campaign: (latest["Campaign Name"] || "").trim() || undefined,
     websiteVisits,
     assetDownloads,
     webinarAttendance,

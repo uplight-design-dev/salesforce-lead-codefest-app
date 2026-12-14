@@ -23,6 +23,7 @@ export function LeadTable({ leads }: LeadTableProps) {
             <tr className="text-left text-sm text-muted">
               <th className="px-6 py-4 font-medium">Lead</th>
               <th className="px-6 py-4 font-medium">Company</th>
+              <th className="px-6 py-4 font-medium">Campaign</th>
               <th className="px-6 py-4 font-medium">Status</th>
               <th className="px-6 py-4 font-medium">Owner</th>
               <th className="px-6 py-4 font-medium">Momentum</th>
@@ -50,6 +51,7 @@ export function LeadTable({ leads }: LeadTableProps) {
                   <p className="text-sm text-muted">{lead.email}</p>
                 </td>
                 <td className="px-6 py-4">{lead.company}</td>
+                <td className="px-6 py-4 text-sm text-muted">{lead.campaign ?? "—"}</td>
                 <td className="px-6 py-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge className={`px-3 py-1 text-sm ${STATUS_STYLES[lead.status]}`}>

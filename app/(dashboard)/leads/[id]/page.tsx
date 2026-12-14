@@ -106,6 +106,12 @@ export default async function LeadDetailPage({ params }: LeadDetailPageProps) {
                 <dt className="text-muted">Source</dt>
                 <dd className="font-medium">{lead.source}</dd>
               </div>
+              {lead.campaign && (
+                <div className="flex justify-between gap-4 border-b border-border pb-2">
+                  <dt className="text-muted">Latest campaign</dt>
+                  <dd className="text-right font-medium">{lead.campaign}</dd>
+                </div>
+              )}
               <div className="flex justify-between border-b border-border pb-2">
                 <dt className="text-muted">Last Activity</dt>
                 <dd className="font-medium">{lead.lastActivity}</dd>

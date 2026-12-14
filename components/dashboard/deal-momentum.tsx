@@ -56,6 +56,11 @@ export function DealMomentum({ leads }: DealMomentumProps) {
                 </td>
                 <td className="px-0 py-4 pr-6 text-left align-middle text-muted">
                   {lead.company}
+                  {lead.campaign && (
+                    <span className="mt-0.5 block truncate text-xs" title={lead.campaign}>
+                      {lead.campaign}
+                    </span>
+                  )}
                 </td>
                 <td className="px-0 py-4 pr-6 text-left align-middle">
                   <Badge

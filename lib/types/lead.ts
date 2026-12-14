@@ -18,6 +18,7 @@ export type EngagementActivity = {
   date: string;
   activity: string;
   source: "marketing" | "sales" | "website" | "webinar";
+  campaign?: string;
 };
 
 export type IntentScoreBreakdownItem = {
@@ -93,6 +94,7 @@ export type Lead = {
   momentum: Momentum;
   lastActivity: string;
   source: string;
+  campaign?: string;
   activities: EngagementActivity[];
   aiSummary?: string;
   conversionProbability?: number;

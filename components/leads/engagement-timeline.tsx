@@ -31,6 +31,11 @@ export function EngagementTimeline({ activities }: EngagementTimelineProps) {
             <div className="min-w-0 flex-1">
               <p className="text-xs font-medium text-muted">{activity.date}</p>
               <p className="mt-0.5 font-medium">{activity.activity}</p>
+              {activity.campaign && (
+                <p className="mt-0.5 text-sm text-muted">
+                  Campaign: {activity.campaign}
+                </p>
+              )}
               <p className="mt-0.5 text-xs capitalize text-muted">
                 {activity.source}
               </p>
